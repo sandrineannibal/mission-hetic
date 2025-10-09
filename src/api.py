@@ -4,26 +4,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List
 
-# Détection automatique du dossier racine du projet
+# === Détection du chemin absolu du modèle ===
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL_DIR = os.path.join(BASE_DIR, "outputs", "models")
 MODEL_PATH = os.path.join(MODEL_DIR, "rf_best.joblib")
 
-# Vérification du chemin
 print("✅ Chemin absolu du modèle :", MODEL_PATH)
-
 if not os.path.exists(MODEL_PATH):
     raise FileNotFoundError(f"❌ Modèle introuvable à l’emplacement : {MODEL_PATH}")
 
-# Chargement du modèle
+# === Chargement du modèle ===
 model = joblib.load(MODEL_PATH)
-print("✅ Modèle chargé avec succès")
+print("✅ Modèle Random Forest chargé avec succès")
 
 # === Initialisation API ===
 app = FastAPI(
     title="HETIC Satisfaction Predictor",
-    description="API conforme au format officiel du challenge Station F - prédiction de note de satisfaction.",
-    version="3.0"
+    description="API conforme au format officiel du challenge Station F - prédiction de la note moyenne.",
+    version="4.0"
 )
 
 # === CORS Middleware ===
@@ -68,80 +66,73 @@ class Payload(BaseModel):
     course: Course
     professor: Professor
 
-# === Nettoyage texte ===
+# === Nettoyage texte basique ===
 def clean_text(t):
     t = str(t).lower()
     t = re.sub(r"[^a-z0-9\s]", " ", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
+    return re.sub(r"\s+", " ", t).strip()
 
 # === Construction des features ===
 def build_features(payload: Payload) -> pd.DataFrame:
     prof = payload.professor
     course = payload.course
 
-    # Features simples
+    # --- Calcul des features numériques ---
+    stars = [c.numberOfStars for c in prof.pastCourses if c.numberOfStars is not None]
+    if stars:
+        avg_rating = np.mean(stars)
+        std_rating = np.std(stars)
+        med_rating = np.median(stars)
+        min_rating = np.min(stars)
+        max_rating = np.max(stars)
+    else:
+        avg_rating, std_rating, med_rating, min_rating, max_rating = 4.0, 0.5, 4.0, 3.5, 5.0
+
+    desc = clean_text(prof.description)
+    title = clean_text(course.title)
+
     data = {
-        "city": clean_text(prof.city),
-        "description": clean_text(prof.description),
         "diplomas_count": len(prof.diplomas),
         "experiences_count": len(prof.experiences),
         "past_courses_count": len(prof.pastCourses),
-        "course_title": clean_text(course.title),
-        "course_code": clean_text(course.title[:8]),  # pseudo-code
+        "desc_len": len(desc),
+        "desc_words": len(desc.split()),
+        "desc_avg_word_len": np.mean([len(w) for w in desc.split()]) if desc else 0,
+        "title_len": len(title),
+        "title_words": len(title.split()),
+        "teacher_avg_rating": avg_rating,
+        "teacher_std_rating": std_rating,
+        "teacher_median_rating": med_rating,
+        "teacher_min_rating": min_rating,
+        "teacher_max_rating": max_rating,
+        "city_freq": 0.1,
+        "course_code_freq": 0.1,
+        "city_target_mean": 4.0,
+        "course_target_mean": 4.0
     }
 
-    # Caractéristiques du texte
-    data["desc_len"] = len(data["description"])
-    data["desc_words"] = len(data["description"].split())
-    data["desc_avg_word_len"] = np.mean([len(w) for w in data["description"].split()]) if data["description"] else 0
-    data["title_len"] = len(data["course_title"])
-    data["title_words"] = len(data["course_title"].split())
+    df = pd.DataFrame([data])
 
-    # Moyenne des notes passées
-    stars = [c.numberOfStars for c in prof.pastCourses if c.numberOfStars is not None]
-    if stars:
-        data["teacher_avg_rating"] = np.mean(stars)
-        data["teacher_std_rating"] = np.std(stars)
-        data["teacher_median_rating"] = np.median(stars)
-        data["teacher_min_rating"] = np.min(stars)
-        data["teacher_max_rating"] = np.max(stars)
-    else:
-        data["teacher_avg_rating"] = 4.0
-        data["teacher_std_rating"] = 0.5
-        data["teacher_median_rating"] = 4.0
-        data["teacher_min_rating"] = 3.5
-        data["teacher_max_rating"] = 5.0
+    # --- Harmoniser les colonnes avec celles du modèle ---
+    expected_cols = getattr(model, "feature_names_in_", df.columns)
+    for col in expected_cols:
+        if col not in df.columns:
+            df[col] = 0
 
-    # Encodages génériques (moyennes neutres)
-    data["city_freq"] = 0.1
-    data["course_code_freq"] = 0.1
-    data["city_target_mean"] = 4.0
-    data["course_target_mean"] = 4.0
-
-    return pd.DataFrame([data])
+    return df[expected_cols]
 
 # === Route de test ===
 @app.get("/")
 def home():
-    return {"message": "API HETIC prête pour le challenge - Endpoint: /api/predict"}
+    return {"message": "API HETIC Random Forest prête - endpoint: /api/predict"}
 
 # === Route de prédiction ===
 @app.post("/api/predict")
 def predict(payload: Payload):
     try:
         df = build_features(payload)
-
-        expected_cols = getattr(model, "feature_names_in_", df.columns)
-        for col in expected_cols:
-            if col not in df.columns:
-                df[col] = 0
-
         pred = model.predict(df)[0]
-
-        # Format conforme au challenge
         return {"gradeAverage": round(float(pred), 2)}
-
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erreur interne : {str(e)}")
 
