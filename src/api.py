@@ -4,15 +4,20 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import List
 
-# === Chargement du modèle ===
-MODEL_DIR = os.path.join("..", "outputs", "models")
-models = [f for f in os.listdir(MODEL_DIR) if f.endswith("_best.joblib")]
-if not models:
-    raise FileNotFoundError("Aucun modèle trouvé. Lance d'abord train.py")
+# Détection automatique du dossier racine du projet
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MODEL_DIR = os.path.join(BASE_DIR, "outputs", "models")
+MODEL_PATH = os.path.join(MODEL_DIR, "xgb_best.joblib")
 
-MODEL_PATH = os.path.join(MODEL_DIR, models[0])
-print(f"Chargement du modèle : {MODEL_PATH}")
+# Vérification du chemin
+print("✅ Chemin absolu du modèle :", MODEL_PATH)
+
+if not os.path.exists(MODEL_PATH):
+    raise FileNotFoundError(f"❌ Modèle introuvable à l’emplacement : {MODEL_PATH}")
+
+# Chargement du modèle
 model = joblib.load(MODEL_PATH)
+print("✅ Modèle chargé avec succès")
 
 # === Initialisation API ===
 app = FastAPI(
