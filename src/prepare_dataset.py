@@ -57,6 +57,17 @@ df["title_desc_similarity"] = df.apply(
     lambda r: len(set(r["description"].split()) & set(r["course_title"].split())) /
               (len(set(r["course_title"].split())) + 1e-5), axis=1
 )
+# ---- Nouveaux indicateurs textuels
+df["desc_unique_words"] = df["description"].apply(lambda x: len(set(x.split())))
+df["title_unique_words"] = df["course_title"].apply(lambda x: len(set(x.split())))
+
+# ---- Ratios
+df["desc_word_density"] = df["desc_len"] / (df["desc_words"] + 1)
+df["title_word_density"] = df["title_len"] / (df["title_words"] + 1)
+
+# ---- Interaction entre variables
+df["exp_per_diploma"] = df["experiences_count"] / (df["diplomas_count"] + 1)
+df["courses_per_exp"] = df["past_courses_count"] / (df["experiences_count"] + 1)
 
 # --- Statistiques sur les enseignants ---
 df["teacher_avg_rating"] = df.groupby("teacher_id")["course_rating"].transform("mean")

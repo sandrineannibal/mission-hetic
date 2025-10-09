@@ -1,95 +1,82 @@
-#!/usr/bin/env python3
-import os
 import pandas as pd
 import numpy as np
-from math import sqrt
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler, OneHotEncoder
-from sklearn.compose import ColumnTransformer
-from sklearn.pipeline import Pipeline
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.linear_model import Ridge
+from sklearn.model_selection import train_test_split, GridSearchCV
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.neighbors import KNeighborsRegressor
-from sklearn.neural_network import MLPRegressor
-from xgboost import XGBRegressor
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 import joblib
+from math import sqrt
 
-# --- Chargement du dataset ---
-DATA_PATH = os.path.join("..", "data", "processed", "data_train_ready.csv")
-df = pd.read_csv(DATA_PATH)
+# ============================
+# 1. Chargement du dataset
+# ============================
+data_path = "/Users/sandrineannibal/hetic-mission/data/processed/data_train_ready.csv"
+df = pd.read_csv(data_path)
 print(f"✅ Dataset chargé : {df.shape}")
 
-# --- Définition des features et de la cible ---
-target_col = "target" if "target" in df.columns else "course_rating"
+# ============================
+# 2. Définition des features et de la cible
+# ============================
+target_col = "target"
 X = df.drop(columns=[target_col])
 y = df[target_col]
 
-# --- Split train / validation ---
+# Supprimer les colonnes non numériques (les modèles sklearn ne les acceptent pas)
+X = X.select_dtypes(include=[np.number])
+print(f"📊 Nombre de features numériques : {X.shape[1]}")
+
+# ============================
+# 3. Split train / validation
+# ============================
 X_train, X_val, y_train, y_val = train_test_split(X, y, test_size=0.2, random_state=42)
-print(f"📊 Train / Val: {X_train.shape} {X_val.shape}")
+print(f"📊 Train / Val: {X_train.shape} / {X_val.shape}")
 
-# --- Identification des colonnes numériques et catégorielles ---
-num_cols = X.select_dtypes(include=["int64", "float64"]).columns
-cat_cols = X.select_dtypes(include=["object"]).columns
+# ============================
+# 4. Définition du modèle et de la grille d’hyperparamètres
+# ============================
+model = RandomForestRegressor(random_state=42, n_jobs=-1)
 
-# --- Préprocesseur ---
-preprocessor = ColumnTransformer([
-    ("num", StandardScaler(), num_cols),
-    ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cat_cols)
-])
-
-# --- Modèles à tester ---
-models = {
-    "ridge": Ridge(alpha=1.0),
-    "rf": RandomForestRegressor(n_estimators=200, random_state=42),
-    "knn": KNeighborsRegressor(n_neighbors=10),
-    "xgb": XGBRegressor(
-        n_estimators=400,
-        learning_rate=0.05,
-        max_depth=6,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        random_state=42,
-        n_jobs=-1
-    ),
-    "mlp": MLPRegressor(hidden_layer_sizes=(128, 64), activation="relu", max_iter=800, random_state=42)
+param_grid = {
+    "n_estimators": [200, 500],
+    "max_depth": [10, 20, None],
+    "min_samples_split": [2, 5, 10],
+    "min_samples_leaf": [1, 2, 4],
+    "max_features": ["sqrt", "log2"]
 }
 
-results = []
+grid = GridSearchCV(
+    estimator=model,
+    param_grid=param_grid,
+    cv=3,
+    scoring="r2",
+    verbose=1,
+    n_jobs=-1
+)
 
-# --- Entraînement et évaluation ---
-for name, model in models.items():
-    print(f"\n🔹 Entraînement du modèle : {name}")
+# ============================
+# 5. Entraînement du modèle
+# ============================
+print("🔹 Recherche des meilleurs hyperparamètres...")
+grid.fit(X_train, y_train)
 
-    pipe = Pipeline([
-        ("preprocessor", preprocessor),
-        ("model", model)
-    ])
+# ============================
+# 6. Évaluation
+# ============================
+best_model = grid.best_estimator_
+y_pred = best_model.predict(X_val)
 
-    pipe.fit(X_train, y_train)
-    preds = pipe.predict(X_val)
+r2 = r2_score(y_val, y_pred)
+rmse = sqrt(mean_squared_error(y_val, y_pred))
+mae = mean_absolute_error(y_val, y_pred)
 
-    # Évaluation
-    rmse = sqrt(mean_squared_error(y_val, preds))
-    mae = mean_absolute_error(y_val, preds)
-    r2 = r2_score(y_val, preds)
+print("\n🏆 Résultats du modèle Random Forest :")
+print(f"R² (val) : {r2:.6f}")
+print(f"RMSE (val) : {rmse:.6f}")
+print(f"MAE (val) : {mae:.6f}")
+print(f"✅ Meilleurs hyperparamètres : {grid.best_params_}")
 
-    print(f"{name:>6} → RMSE: {rmse:.6f}, MAE: {mae:.6f}, R²: {r2:.6f}")
-    results.append({"model": name, "RMSE": rmse, "MAE": mae, "R2": r2, "pipeline": pipe})
-
-# --- Résumé comparatif ---
-results_df = pd.DataFrame(results)[["model", "RMSE", "MAE", "R2"]].sort_values(by="R2", ascending=False)
-print("\n🏆 Résumé des performances :")
-print(results_df.to_string(index=False))
-
-# --- Forçage de la sauvegarde du modèle XGBoost ---
-xgb_pipeline = [r["pipeline"] for r in results if r["model"] == "xgb"][0]
-
-OUT_DIR = os.path.join("..", "outputs", "models")
-os.makedirs(OUT_DIR, exist_ok=True)
-best_model_path = os.path.join(OUT_DIR, "xgb_best.joblib")
-
-joblib.dump(xgb_pipeline, best_model_path)
-print(f"\n💾 Modèle XGBoost sauvegardé : {best_model_path}")
-print("✅ Modèle forcé : XGBoost (meilleur pour la généralisation)")
+# ============================
+# 7. Sauvegarde du modèle
+# ============================
+model_path = "/Users/sandrineannibal/hetic-mission/outputs/models/best_model_rf.joblib"
+joblib.dump(best_model, model_path)
+print(f"💾 Modèle sauvegardé sous : {model_path}")
